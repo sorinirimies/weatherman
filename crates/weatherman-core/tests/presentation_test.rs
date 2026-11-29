@@ -206,3 +206,66 @@ fn hours_start_at_next_full_hour_after_current() {
     let view = ForecastView::build(Some(&now), &hours, &daily(7), &location(), &cfg);
     assert_eq!(view.hours[0].time, "07:00");
 }
+
+/// A copy of `base` observed at `h:m` on the given day of January 2024.
+fn observed(base: &HourlyForecast, day: u32, h: u32, m: u32) -> HourlyForecast {
+    let mut c = base.clone();
+    c.timestamp = Utc.with_ymd_and_hms(2024, 1, day, h, m, 0).unwrap();
+    c
+}
+
+fn times(view: &ForecastView) -> Vec<&str> {
+    view.hours.iter().map(|h| h.time.as_str()).collect()
+}
+
+#[test]
+fn hours_without_current_follow_the_promoted_hour() {
+    let cfg = WeatherConfig::default();
+
+    // First entry on the hour (midnight): it is the promoted "now", so it is kept.
+    let view = ForecastView::build(None::<&HourlyForecast>, &hourly(48), &[], &location(), &cfg);
+    assert_eq!(view.current.as_ref().unwrap().local_time, "00:00");
+    assert_eq!(view.hours.len(), 24);
+    assert_eq!(view.hours[0].time, "00:00");
+
+    // First entry mid-hour (custom provider): the strip starts at the next full hour.
+    let mut data = hourly(48);
+    data[0].timestamp = Utc.with_ymd_and_hms(2024, 1, 1, 7, 30, 0).unwrap();
+    for (i, h) in data.iter_mut().enumerate().skip(1) {
+        h.timestamp =
+            Utc.with_ymd_and_hms(2024, 1, 1, 8, 0, 0).unwrap() + Duration::hours(i as i64 - 1);
+    }
+    let view = ForecastView::build(None::<&HourlyForecast>, &data, &[], &location(), &cfg);
+    assert_eq!(view.current.as_ref().unwrap().local_time, "07:30");
+    assert_eq!(view.hours[0].time, "08:00");
+    assert_eq!(view.hours.len(), 24);
+}
+
+#[test]
+fn hours_late_in_the_day_still_fill_24_from_48h_of_data() {
+    let cfg = WeatherConfig::default();
+    let hours = hourly(48); // 2024-01-01 00:00 .. 2024-01-02 23:00
+    // Worst case for 48h of data: 23:30 -> next full hour is tomorrow 00:00.
+    let now = observed(&hours[0], 1, 23, 30);
+    let view = ForecastView::build(Some(&now), &hours, &[], &location(), &cfg);
+    assert_eq!(view.hours.len(), 24);
+    assert_eq!(view.hours[0].time, "00:00");
+    assert_eq!(view.hours[23].time, "23:00");
+}
+
+#[test]
+fn hours_shrink_when_current_is_near_the_end_of_the_data() {
+    let cfg = WeatherConfig::default();
+    let hours = hourly(48);
+
+    // Fewer than 24 hours left: return only what exists, no padding.
+    let now = observed(&hours[0], 2, 20, 30);
+    let view = ForecastView::build(Some(&now), &hours, &[], &location(), &cfg);
+    assert_eq!(times(&view), ["21:00", "22:00", "23:00"]);
+
+    // Current is past the last entry: empty strip, current block still present.
+    let now = observed(&hours[0], 3, 5, 0);
+    let view = ForecastView::build(Some(&now), &hours, &[], &location(), &cfg);
+    assert!(view.hours.is_empty());
+    assert!(view.current.is_some());
+}

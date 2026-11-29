@@ -228,9 +228,16 @@ impl ForecastView {
 
         // The provider returns hourly data starting at local midnight, so drop
         // everything before the next full hour after "now". When the current
-        // time is exactly on the hour, that hour itself is kept. Without a
-        // current observation there is no reference time, so nothing is dropped.
-        let start = current.map(|c| next_full_hour(c.observed_at()));
+        // time is exactly on the hour, that hour itself is kept. "Now" is the
+        // observation shown in the current block: the explicit `current`, or
+        // the promoted first hourly entry when there is none, so both paths
+        // follow the same rule. (With no `current`, the first entry is the only
+        // reference available, so a strip that begins at midnight is kept as is.)
+        let reference = match current {
+            Some(c) => Some(c.observed_at()),
+            None => hourly.first().map(|h| h.timestamp),
+        };
+        let start = reference.map(next_full_hour);
 
         let hours = hourly
             .iter()

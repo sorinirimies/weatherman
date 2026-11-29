@@ -127,7 +127,8 @@ fn daily_lines_caps_at_7() {
 
 #[test]
 fn page_line_count_sums_sections() {
-    let v = build_view(24, 7);
+    // 48h of data: the strip is trimmed to the next full hour, then capped at 24.
+    let v = build_view(48, 7);
     // current(3) + blank(1) + hourly(25) + blank(1) + daily(8) = 38
     assert_eq!(view::page_line_count(&v), 38);
 }

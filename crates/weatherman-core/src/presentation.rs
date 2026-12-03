@@ -187,6 +187,20 @@ impl DayRow {
     }
 }
 
+/// Round `t` up to the next full hour (unchanged if already on the hour).
+fn next_full_hour(t: chrono::DateTime<chrono::Utc>) -> chrono::DateTime<chrono::Utc> {
+    let floored = t
+        .with_minute(0)
+        .and_then(|d| d.with_second(0))
+        .and_then(|d| d.with_nanosecond(0))
+        .unwrap_or(t);
+    if floored == t {
+        t
+    } else {
+        floored + chrono::Duration::hours(1)
+    }
+}
+
 /// The full, ready-to-render forecast for one location.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ForecastView {
@@ -212,8 +226,22 @@ impl ForecastView {
                 .map(|h| CurrentView::build(h, location, config)),
         };
 
+        // The provider returns hourly data starting at local midnight, so drop
+        // everything before the next full hour after "now". When the current
+        // time is exactly on the hour, that hour itself is kept. "Now" is the
+        // observation shown in the current block: the explicit `current`, or
+        // the promoted first hourly entry when there is none, so both paths
+        // follow the same rule. (With no `current`, the first entry is the only
+        // reference available, so a strip that begins at midnight is kept as is.)
+        let reference = match current {
+            Some(c) => Some(c.observed_at()),
+            None => hourly.first().map(|h| h.timestamp),
+        };
+        let start = reference.map(next_full_hour);
+
         let hours = hourly
             .iter()
+            .filter(|h| start.is_none_or(|s| h.timestamp >= s))
             .take(HOURLY_LIMIT)
             .map(|h| HourRow::build(h, location, config))
             .collect();

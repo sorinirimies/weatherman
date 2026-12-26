@@ -212,7 +212,53 @@ pub struct ForecastView {
 impl ForecastView {
     /// Build the whole view-model from the raw pieces. `current` may be `None`,
     /// in which case the first hourly entry is promoted to the current block.
+    ///
+    /// The hourly strip starts at the next full hour after "now", where "now"
+    /// is the observation shown in the current block (the explicit `current`,
+    /// or the promoted first hourly entry). With no `current` there is no real
+    /// clock to compare against; use [`ForecastView::build_at`] to supply one.
     pub fn build<C: CurrentConditions>(
+        current: Option<&C>,
+        hourly: &[HourlyForecast],
+        daily: &[DailyForecast],
+        location: &Location,
+        config: &WeatherConfig,
+    ) -> Self {
+        let reference = match current {
+            Some(c) => Some(c.observed_at()),
+            None => hourly.first().map(|h| h.timestamp),
+        };
+        Self::assemble(reference, current, hourly, daily, location, config)
+    }
+
+    /// Like [`ForecastView::build`], but with an explicit `now`.
+    ///
+    /// `now` decides where the hourly strip starts (the next full hour at or
+    /// after it) and, when `current` is `None`, which hourly entry is promoted
+    /// to the current block: the latest one at or before `now`, or the first
+    /// entry if `now` precedes the data. When `current` is `Some`, it still
+    /// fills the current block, but `now` stays authoritative for the strip.
+    ///
+    /// `now` must be in the same time base as the `hourly` timestamps. For the
+    /// built-in Open-Meteo provider that is the location's local wall-clock
+    /// time stored in a `DateTime<Utc>`, exactly like
+    /// [`CurrentConditions::observed_at`], *not* the real UTC instant.
+    pub fn build_at<C: CurrentConditions>(
+        now: chrono::DateTime<chrono::Utc>,
+        current: Option<&C>,
+        hourly: &[HourlyForecast],
+        daily: &[DailyForecast],
+        location: &Location,
+        config: &WeatherConfig,
+    ) -> Self {
+        Self::assemble(Some(now), current, hourly, daily, location, config)
+    }
+
+    /// Shared implementation. `reference` is "now"; `None` means there is no
+    /// reference at all (no `current` and no hourly data), so nothing is
+    /// dropped.
+    fn assemble<C: CurrentConditions>(
+        reference: Option<chrono::DateTime<chrono::Utc>>,
         current: Option<&C>,
         hourly: &[HourlyForecast],
         daily: &[DailyForecast],
@@ -221,22 +267,17 @@ impl ForecastView {
     ) -> Self {
         let current_view = match current {
             Some(c) => Some(CurrentView::build(c, location, config)),
-            None => hourly
-                .first()
+            // Promote the latest entry at or before "now"; fall back to the
+            // first entry when "now" precedes the data (or there is no "now").
+            None => reference
+                .and_then(|r| hourly.iter().rev().find(|h| h.timestamp <= r))
+                .or_else(|| hourly.first())
                 .map(|h| CurrentView::build(h, location, config)),
         };
 
         // The provider returns hourly data starting at local midnight, so drop
-        // everything before the next full hour after "now". When the current
-        // time is exactly on the hour, that hour itself is kept. "Now" is the
-        // observation shown in the current block: the explicit `current`, or
-        // the promoted first hourly entry when there is none, so both paths
-        // follow the same rule. (With no `current`, the first entry is the only
-        // reference available, so a strip that begins at midnight is kept as is.)
-        let reference = match current {
-            Some(c) => Some(c.observed_at()),
-            None => hourly.first().map(|h| h.timestamp),
-        };
+        // everything before the next full hour after "now". When "now" is
+        // exactly on the hour, that hour itself is kept.
         let start = reference.map(next_full_hour);
 
         let hours = hourly

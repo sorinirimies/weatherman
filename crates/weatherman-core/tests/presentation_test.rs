@@ -269,3 +269,111 @@ fn hours_shrink_when_current_is_near_the_end_of_the_data() {
     assert!(view.hours.is_empty());
     assert!(view.current.is_some());
 }
+
+fn at(day: u32, h: u32, m: u32) -> chrono::DateTime<Utc> {
+    Utc.with_ymd_and_hms(2024, 1, day, h, m, 0).unwrap()
+}
+
+#[test]
+fn build_at_without_current_uses_now_for_strip_and_promotion() {
+    let cfg = WeatherConfig::default();
+    let data = hourly(48); // 2024-01-01 00:00 .. 2024-01-02 23:00
+
+    // Mid-hour: current block is the 07:00 entry, strip starts at 08:00.
+    let view = ForecastView::build_at(
+        at(1, 7, 30),
+        None::<&HourlyForecast>,
+        &data,
+        &[],
+        &location(),
+        &cfg,
+    );
+    assert_eq!(view.current.as_ref().unwrap().local_time, "07:00");
+    assert_eq!(view.hours.len(), 24);
+    assert_eq!(view.hours[0].time, "08:00");
+
+    // Exactly on the hour: that hour is both the current block and the first tile.
+    let view = ForecastView::build_at(
+        at(1, 7, 0),
+        None::<&HourlyForecast>,
+        &data,
+        &[],
+        &location(),
+        &cfg,
+    );
+    assert_eq!(view.current.as_ref().unwrap().local_time, "07:00");
+    assert_eq!(view.hours[0].time, "07:00");
+}
+
+#[test]
+fn build_at_now_is_authoritative_over_current() {
+    let cfg = WeatherConfig::default();
+    let data = hourly(48);
+    let stale = observed(&data[0], 1, 7, 30);
+    let view = ForecastView::build_at(at(1, 9, 10), Some(&stale), &data, &[], &location(), &cfg);
+    // Current block comes from `current`, the strip from `now`.
+    assert_eq!(view.current.as_ref().unwrap().local_time, "07:30");
+    assert_eq!(view.hours[0].time, "10:00");
+}
+
+#[test]
+fn build_at_now_outside_the_data() {
+    let cfg = WeatherConfig::default();
+    let data = hourly(48);
+
+    // Before the data: first entry is promoted, nothing is dropped.
+    let view = ForecastView::build_at(
+        Utc.with_ymd_and_hms(2023, 12, 31, 22, 30, 0).unwrap(),
+        None::<&HourlyForecast>,
+        &data,
+        &[],
+        &location(),
+        &cfg,
+    );
+    assert_eq!(view.current.as_ref().unwrap().local_time, "00:00");
+    assert_eq!(view.hours.len(), 24);
+    assert_eq!(view.hours[0].time, "00:00");
+
+    // After the data: last entry is promoted, the strip is empty.
+    let view = ForecastView::build_at(
+        at(3, 5, 0),
+        None::<&HourlyForecast>,
+        &data,
+        &[],
+        &location(),
+        &cfg,
+    );
+    assert_eq!(view.current.as_ref().unwrap().local_time, "23:00");
+    assert!(view.hours.is_empty());
+}
+
+#[test]
+fn build_matches_build_at_with_its_own_reference() {
+    let cfg = WeatherConfig::default();
+    let data = hourly(48);
+
+    let now = observed(&data[0], 1, 7, 30);
+    assert_eq!(
+        ForecastView::build(Some(&now), &data, &daily(3), &location(), &cfg),
+        ForecastView::build_at(
+            now.timestamp,
+            Some(&now),
+            &data,
+            &daily(3),
+            &location(),
+            &cfg
+        ),
+    );
+
+    assert_eq!(
+        ForecastView::build(None::<&HourlyForecast>, &data, &daily(3), &location(), &cfg),
+        ForecastView::build_at(
+            data[0].timestamp,
+            None::<&HourlyForecast>,
+            &data,
+            &daily(3),
+            &location(),
+            &cfg,
+        ),
+    );
+}
